@@ -1,209 +1,157 @@
+import re
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-import seaborn as sns
 import streamlit as st
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import (
-    GradientBoostingClassifier,
-    HistGradientBoostingClassifier,
-    RandomForestClassifier,
-)
-from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import StratifiedKFold, cross_validate
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.svm import SVC
+from sklearn.decomposition import LatentDirichletAllocation
+from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
 
-st.header("Model Benchmarks & Cross-Validation")
+st.header("Review NLP, TF-IDF N-Grams & LDA Topics")
+st.caption("Sentiment-distinctive 1–3-grams, neutral-term filtering, and topic modeling on active review text")
 
-@st.cache_data(show_spinner="Running 5-fold cross-validation across models...")
-def run_benchmarks(n_rows: int = 1500):
-    rng = np.random.default_rng(42)
-    age = rng.integers(18, 85, size=n_rows)
-    rating = rng.choice([1, 2, 3, 4, 5], size=n_rows, p=[0.0373, 0.0660, 0.1187, 0.2160, 0.5620])
-    pos_fb = rng.poisson(lam=2.5, size=n_rows)
-    dept = rng.choice(
-        ["Dresses", "Bottoms", "Trend", "Tops", "Intimate", "Jackets"],
-        size=n_rows,
-        p=[277 / 1500, 259 / 1500, 248 / 1500, 245 / 1500, 243 / 1500, 228 / 1500],
-    )
-    prob_rec = np.where(rating >= 4, 0.958, np.where(rating == 3, 0.191, 0.145))
-    y = rng.binomial(1, prob_rec)
-
-    df_m = pd.DataFrame(
-        {
-            "age": age,
-            "rating": rating,
-            "positive_feedback_count": pos_fb,
-            "department_name": dept,
-            "high_rating": (rating >= 4).astype(int),
-            "log_feedback": np.log1p(pos_fb),
-            "rating_x_age": rating * age,
-        }
-    )
-
-    num_cols = ["age", "rating", "positive_feedback_count", "high_rating", "log_feedback", "rating_x_age"]
-    cat_cols = ["department_name"]
-
-    prep = ColumnTransformer(
-        [
-            ("num", StandardScaler(), num_cols),
-            ("cat", OneHotEncoder(drop="first", handle_unknown="ignore"), cat_cols),
-        ]
-    )
-
-    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-
-    candidates = {
-        "SVM (Linear, C=0.1)": Pipeline(
-            [("prep", prep), ("clf", SVC(kernel="linear", C=0.1, class_weight="balanced", probability=True, random_state=42))]
-        ),
-        "Logistic Regression (L2)": Pipeline(
-            [("prep", prep), ("clf", LogisticRegression(penalty="l2", C=1.0, class_weight="balanced", max_iter=1000, random_state=42))]
-        ),
-        "Gradient Boosting (Early Stop)": Pipeline(
-            [
-                ("prep", prep),
-                (
-                    "clf",
-                    GradientBoostingClassifier(
-                        learning_rate=0.05,
-                        max_depth=2,
-                        subsample=0.80,
-                        n_estimators=250,
-                        n_iter_no_change=12,
-                        validation_fraction=0.15,
-                        tol=1e-4,
-                        random_state=42,
-                    ),
-                ),
-            ]
-        ),
-        "Random Forest (Tuned)": Pipeline(
-            [
-                ("prep", prep),
-                (
-                    "clf",
-                    RandomForestClassifier(
-                        n_estimators=200,
-                        max_depth=8,
-                        class_weight="balanced",
-                        random_state=42,
-                        n_jobs=-1,
-                    ),
-                ),
-            ]
-        ),
-        "HistGradientBoosting (XGB Stand-in)": Pipeline(
-            [("prep", prep), ("clf", HistGradientBoostingClassifier(max_iter=81, max_depth=4, learning_rate=0.158, random_state=42))]
-        ),
+DEFAULT_REVIEWS = pd.DataFrame(
+    {
+        "review_text": [
+            "Love this dress! Fits true to size and fabric has great stretch for dancing all night.",
+            "Super soft knit top, flattering cut, true to size, comfortable all day.",
+            "Gorgeous color and drape, fits true to size, great quality blouse for work.",
+            "Stretchy denim and flattering silhouette, soft fabric, love the fit.",
+            "Nice length and comfortable material, great color and easy everyday wear.",
+            "Runs small in the bust and waist, had to size up, no stretch at all.",
+            "Material feels cheap and sheer, awkward fit around shoulders, returned it.",
+            "Not worth the price, stiff fabric and tight sleeves, disappointed with quality.",
+            "Shrinks after wash and loses shape, returned for a refund immediately.",
+            "Weird cut around waist and thin material, uncomfortable fit, sent back.",
+        ],
+        "recommended_ind": [1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
     }
+)
 
-    rows = []
-    fold_f1_map = {}
-    for name, pipe in candidates.items():
-        cv_res = cross_validate(
-            pipe, df_m, y, cv=skf, scoring=["accuracy", "precision", "recall", "f1", "roc_auc"]
-        )
-        fold_f1_map[name] = cv_res["test_f1"]
-        rows.append(
+STOPWORDS = {
+    "the", "a", "an", "and", "or", "but", "is", "was", "were", "be", "been", "being",
+    "to", "of", "in", "on", "for", "with", "at", "by", "from", "as", "it", "its",
+    "this", "that", "these", "those", "i", "me", "my", "we", "our", "you", "your",
+    "has", "have", "had", "do", "does", "did", "not", "no", "so", "very", "all", "after",
+}
+
+def clean_review_str(text: str) -> str:
+    s = re.sub(r"<[^>]+>", " ", str(text).lower())
+    toks = [t for t in re.findall(r"[a-z]{2,}", s) if t not in STOPWORDS]
+    return " ".join(toks)
+
+def resolve_reviews_frame(source_df: pd.DataFrame | None) -> tuple[pd.DataFrame, str]:
+    if source_df is not None and "review_text" in source_df.columns:
+        sub = source_df[["review_text"] + (["recommended_ind"] if "recommended_ind" in source_df.columns else [])].copy()
+        sub["review_text"] = sub["review_text"].fillna("").astype(str)
+        sub = sub[sub["review_text"].str.strip().str.len() > 0]
+        if len(sub) >= 4:
+            if "recommended_ind" not in sub.columns or sub["recommended_ind"].nunique() < 2:
+                # Derive proxy sentiment from rating if available, else split evenly
+                if "rating" in source_df.columns:
+                    sub["recommended_ind"] = (pd.to_numeric(source_df.loc[sub.index, "rating"], errors="coerce") >= 4).astype(int)
+                else:
+                    sub["recommended_ind"] = [1 if i % 2 == 0 else 0 for i in range(len(sub))]
+            return sub.reset_index(drop=True), f"Using active session dataset ({len(sub):,} non-empty reviews)"
+    return DEFAULT_REVIEWS, "Using default sample review corpus (upload/load a dataset with `review_text` on Page 1 to analyze your own reviews)"
+
+@st.cache_data
+def compute_sentiment_ngrams_cached(data_hash: int, reviews_df: pd.DataFrame, neutral_ratio_cutoff: float):
+    pos_docs = reviews_df.loc[reviews_df["recommended_ind"] == 1, "review_text"].astype(str).tolist()
+    neg_docs = reviews_df.loc[reviews_df["recommended_ind"] == 0, "review_text"].astype(str).tolist()
+
+    vec = TfidfVectorizer(ngram_range=(1, 3), token_pattern=r"(?u)\b[a-z][a-z]+\b")
+    X = vec.fit_transform(pos_docs + neg_docs)
+    terms = np.array(vec.get_feature_names_out())
+
+    n_p = len(pos_docs)
+    pos_mean = np.asarray(X[:n_p].mean(axis=0)).ravel()
+    neg_mean = np.asarray(X[n_p:].mean(axis=0)).ravel()
+
+    max_w = np.maximum(pos_mean, neg_mean)
+    min_w = np.minimum(pos_mean, neg_mean)
+    diff_pos = pos_mean - neg_mean
+    diff_neg = neg_mean - pos_mean
+
+    is_neutral = (max_w == 0) | ((min_w / (max_w + 1e-12)) > neutral_ratio_cutoff)
+    pos_ranked = sorted(
+        [(t, float(s)) for t, s, neu in zip(terms, diff_pos, is_neutral) if (not neu) and s > 0],
+        key=lambda x: x[1],
+        reverse=True,
+    )[:10]
+    neg_ranked = sorted(
+        [(t, float(s)) for t, s, neu in zip(terms, diff_neg, is_neutral) if (not neu) and s > 0],
+        key=lambda x: x[1],
+        reverse=True,
+    )[:10]
+    neutral_list = terms[is_neutral].tolist()
+    return pos_ranked, neg_ranked, neutral_list
+
+@st.cache_data
+def fit_lda_topics_cached(data_hash: int, docs: list[str], n_topics: int):
+    cleaned = [clean_review_str(d) for d in docs]
+    cv = CountVectorizer(ngram_range=(1, 2), min_df=1)
+    dtm = cv.fit_transform(cleaned)
+    vocab = cv.get_feature_names_out()
+
+    lda = LatentDirichletAllocation(
+        n_components=n_topics, max_iter=20, learning_method="batch", random_state=42
+    ).fit(dtm)
+
+    topics_out = []
+    for idx, comp in enumerate(lda.components_):
+        top_ids = np.argsort(comp)[::-1][:6]
+        topics_out.append(
             {
-                "Model": name,
-                "Accuracy": cv_res["test_accuracy"].mean(),
-                "Precision": cv_res["test_precision"].mean(),
-                "Recall": cv_res["test_recall"].mean(),
-                "F1": cv_res["test_f1"].mean(),
-                "F1_Std": cv_res["test_f1"].std(),
-                "ROC_AUC": cv_res["test_roc_auc"].mean(),
-                "Fit_Time_s": cv_res["fit_time"].mean(),
+                "Topic": f"Topic {idx + 1}",
+                "Top Terms": ", ".join(vocab[i] for i in top_ids),
+                "Top Weights": ", ".join(f"{comp[i]:.2f}" for i in top_ids),
             }
         )
+    return pd.DataFrame(topics_out)
 
-    out = pd.DataFrame(rows)
+active_df = st.session_state.get("active_df")
+rev_df, rev_source_note = resolve_reviews_frame(active_df)
+st.info(rev_source_note)
+rev_sig = int(pd.util.hash_pandas_object(rev_df, index=False).sum())
 
-    def norm01(s):
-        return (s - s.min()) / (s.max() - s.min() + 1e-9)
+ctrl1, ctrl2, ctrl3 = st.columns(3)
+with ctrl1:
+    neutral_cut = st.slider("Neutral Term Filter Threshold", 0.30, 0.90, 0.65, 0.05)
+with ctrl2:
+    top_n_show = st.slider("Top N-Grams to Display", 5, 10, 8)
+with ctrl3:
+    k_topics = st.selectbox("LDA Topic Count (K)", options=[2, 3, 4, 5], index=1)
 
-    out["Speed_Score"] = 1.0 - norm01(out["Fit_Time_s"])
-    out["Composite_Score"] = (
-        0.35 * norm01(out["F1"])
-        + 0.35 * norm01(out["ROC_AUC"])
-        + 0.15 * norm01(out["Accuracy"])
-        + 0.15 * out["Speed_Score"]
-    )
-    out = out.sort_values("Composite_Score", ascending=False).reset_index(drop=True)
-    out.insert(0, "Rank", out.index + 1)
-    return out, fold_f1_map
+pos_ng, neg_ng, dropped_neutral = compute_sentiment_ngrams_cached(rev_sig, rev_df, neutral_cut)
 
-bench_df, fold_f1_map = run_benchmarks()
-
-top1 = bench_df.iloc[0]
-k1, k2, k3 = st.columns(3)
-k1.metric("Top Trade-Off Model", top1["Model"])
-k2.metric("Best F1 Score", f"{bench_df['F1'].max():.4f}")
-k3.metric("Best ROC-AUC", f"{bench_df['ROC_AUC'].max():.4f}")
-
-selected_models = st.multiselect(
-    "Filter Models in Table & Fold Stability Plot",
-    options=bench_df["Model"].tolist(),
-    default=bench_df["Model"].tolist(),
-)
-filtered_df = bench_df[bench_df["Model"].isin(selected_models)]
-
-st.dataframe(
-    filtered_df[
-        ["Rank", "Model", "Accuracy", "Precision", "Recall", "F1", "F1_Std", "ROC_AUC", "Fit_Time_s", "Composite_Score"]
-    ].style.format(
-        {
-            "Accuracy": "{:.4f}",
-            "Precision": "{:.4f}",
-            "Recall": "{:.4f}",
-            "F1": "{:.4f}",
-            "F1_Std": "{:.4f}",
-            "ROC_AUC": "{:.4f}",
-            "Fit_Time_s": "{:.4f}s",
-            "Composite_Score": "{:.4f}",
-        }
-    ),
-    width="stretch",
-    hide_index=True,
-)
-
-c_left, c_right = st.columns([1.05, 1.0], gap="large")
-
-with c_left:
+g1, g2 = st.columns(2, gap="large")
+with g1:
     with st.container(border=True):
-        st.subheader("Metric & Speed Heatmap")
-        fig, ax = plt.subplots(figsize=(7.2, 4.4))
-        heat_cols = ["Accuracy", "Precision", "Recall", "F1", "ROC_AUC", "Speed_Score"]
-        sns.heatmap(
-            filtered_df.set_index("Model")[heat_cols],
-            annot=True,
-            fmt=".3f",
-            cmap="YlGnBu",
-            vmin=0.0,
-            vmax=1.0,
-            ax=ax,
-        )
-        ax.tick_params(axis="x", rotation=25)
-        ax.set_ylabel("")
+        st.subheader("Positive Distinctive N-Grams (Rec = 1)")
+        p_sub = pos_ng[:top_n_show][::-1]
+        fig_p, ax_p = plt.subplots(figsize=(6.8, 4.0))
+        if p_sub:
+            ax_p.barh([k for k, _ in p_sub], [v for _, v in p_sub], color="#2A9D8F")
+        ax_p.set_xlabel("Differential Mean TF-IDF")
+        ax_p.grid(axis="x", linestyle="--", alpha=0.3)
         plt.tight_layout()
-        st.pyplot(fig, width="stretch")
+        st.pyplot(fig_p, width="stretch")
 
-with c_right:
+with g2:
     with st.container(border=True):
-        st.subheader("Fold-by-Fold F1 Stability (5 Folds)")
-        fig2, ax2 = plt.subplots(figsize=(7.2, 4.4))
-        folds = np.arange(1, 6)
-        for m_name in selected_models:
-            vals = fold_f1_map[m_name]
-            ax2.plot(folds, vals, marker="o", linewidth=1.8, label=f"{m_name} (±{vals.std():.3f})")
-        ax2.set_xticks(folds)
-        ax2.set_xticklabels([f"Fold {k}" for k in folds])
-        ax2.set_ylim(0.91, 0.98)
-        ax2.set_ylabel("F1 Score")
-        ax2.legend(loc="lower right", fontsize=7.5)
-        ax2.grid(True, linestyle="--", alpha=0.3)
+        st.subheader("Negative Distinctive N-Grams (Rec = 0)")
+        n_sub = neg_ng[:top_n_show][::-1]
+        fig_n, ax_n = plt.subplots(figsize=(6.8, 4.0))
+        if n_sub:
+            ax_n.barh([k for k, _ in n_sub], [v for _, v in n_sub], color="#E63946")
+        ax_n.set_xlabel("Differential Mean TF-IDF")
+        ax_n.grid(axis="x", linestyle="--", alpha=0.3)
         plt.tight_layout()
-        st.pyplot(fig2, width="stretch")
+        st.pyplot(fig_n, width="stretch")
+
+with st.expander(f"Dynamically Filtered Neutral N-Grams ({len(dropped_neutral)} removed)"):
+    st.write(", ".join(dropped_neutral[:30]) if dropped_neutral else "None at current threshold.")
+
+st.subheader(f"LDA Topic Clusters (K = {k_topics})")
+topics_df = fit_lda_topics_cached(rev_sig, rev_df["review_text"].tolist(), k_topics)
+st.dataframe(topics_df, width="stretch", hide_index=True)

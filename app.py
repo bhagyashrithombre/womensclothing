@@ -1,3 +1,4 @@
+from pathlib import Path
 import streamlit as st
 
 st.set_page_config(
@@ -10,7 +11,7 @@ st.markdown(
     """
     <style>
         .block-container {
-            padding-top: 1.5rem;
+            padding-top: 1.4rem;
             padding-bottom: 2rem;
             max-width: 1360px;
         }
@@ -35,11 +36,19 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+BASE_DIR = Path(__file__).parent
+
+page_definitions = [
+    ("pages/overview_and_eda.py", "Overview & EDA", True),
+    ("pages/model_benchmarks.py", "Model Benchmarks", False),
+    ("pages/nlp_and_topics.py", "NLP & Topics", False),
+    ("pages/live_scorer.py", "Live Predictor", False),
+]
+
 pages = [
-    st.Page("pages/overview_and_eda.py", title="Overview & EDA", default=True),
-    st.Page("pages/model_benchmarks.py", title="Model Benchmarks"),
-    st.Page("pages/nlp_and_topics.py", title="Review NLP"),
-    st.Page("pages/live_scorer.py", title="Live Predictor"),
+    st.Page(rel_path, title=title, default=is_default)
+    for rel_path, title, is_default in page_definitions
+    if (BASE_DIR / rel_path).exists()
 ]
 
 pg = st.navigation(pages, position="sidebar")
