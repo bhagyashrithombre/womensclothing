@@ -5,27 +5,45 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-st.header("Interactive Visualizations")
+st.header("Dynamic Chart Filters")
+
 
 @st.cache_data
-def get_dataset_for_charts(session_df: pd.DataFrame | None) -> pd.DataFrame:
+def load_base_dataset(session_df: pd.DataFrame | None) -> pd.DataFrame:
     if session_df is not None and len(session_df) > 0:
-        df_c = session_df.copy()
+        df = session_df.copy()
     else:
-        for p in [Path("womens_clothing.csv"), Path("data/womens_clothing.csv"), Path("../womens_clothing.csv")]:
+        for p in [
+            Path("womens_clothing.csv"),
+            Path("data/womens_clothing.csv"),
+            Path("../womens_clothing.csv"),
+        ]:
             if p.exists():
-                df_c = pd.read_csv(p)
-                df_c.columns = [str(c).strip().lower().replace(" ", "_") for c in df_c.columns]
+                df = pd.read_csv(p)
+                df.columns = [str(c).strip().lower().replace(" ", "_") for c in df.columns]
                 break
         else:
             rng = np.random.default_rng(42)
             n = 1500
             rating = rng.choice([1, 2, 3, 4, 5], size=n, p=[0.0373, 0.0660, 0.1187, 0.2160, 0.5620])
             prob_rec = np.where(rating >= 4, 0.958, np.where(rating == 3, 0.191, 0.145))
-            df_c = pd.DataFrame(
+            df = pd.DataFrame(
                 {
                     "clothing_id": rng.integers(100, 1200, size=n),
                     "age": rng.integers(18, 85, size=n),
+                    "title": rng.choice(
+                        ["Flattering cut", "Great quality", "Disappointed with fit", "True to size"],
+                        size=n,
+                    ),
+                    "review_text": rng.choice(
+                        [
+                            "Fits true to size and fabric has great stretch.",
+                            "Slightly looser around the bust, very comfortable.",
+                            "Runs small in the bust, had to size up.",
+                            "Great quality material and flattering silhouette.",
+                        ],
+                        size=n,
+                    ),
                     "rating": rating,
                     "recommended_ind": rng.binomial(1, prob_rec),
                     "positive_feedback_count": rng.poisson(lam=2.5, size=n),
@@ -38,155 +56,154 @@ def get_dataset_for_charts(session_df: pd.DataFrame | None) -> pd.DataFrame:
                 }
             )
 
-    df_c["age"] = pd.to_numeric(df_c.get("age", 35), errors="coerce").fillna(35)
-    df_c["rating"] = pd.to_numeric(df_c.get("rating", 4), errors="coerce").fillna(4)
-    df_c["recommended_ind"] = pd.to_numeric(df_c.get("recommended_ind", 1), errors="coerce").fillna(1).astype(int)
-    df_c["positive_feedback_count"] = (
-        pd.to_numeric(df_c.get("positive_feedback_count", 0), errors="coerce").fillna(0).clip(lower=0)
+    df["age"] = pd.to_numeric(df.get("age", 35), errors="coerce").fillna(35).astype(int)
+    df["rating"] = pd.to_numeric(df.get("rating", 4), errors="coerce").fillna(4).astype(int)
+    df["recommended_ind"] = pd.to_numeric(df.get("recommended_ind", 1), errors="coerce").fillna(1).astype(int)
+    df["positive_feedback_count"] = (
+        pd.to_numeric(df.get("positive_feedback_count", 0), errors="coerce").fillna(0).clip(lower=0).astype(int)
     )
-    if "department_name" not in df_c.columns:
-        df_c["department_name"] = "General"
-    if "division_name" not in df_c.columns:
-        df_c["division_name"] = "All Divisions"
-    df_c["recommendation_label"] = np.where(df_c["recommended_ind"] == 1, "Recommended (1)", "Not Recommended (0)")
-    return df_c
+    if "department_name" not in df.columns:
+        df["department_name"] = "General"
+    if "division_name" not in df.columns:
+        df["division_name"] = "All Divisions"
+    if "review_text" not in df.columns:
+        df["review_text"] = ""
+    if "title" not in df.columns:
+        df["title"] = ""
+    return df
 
-df_viz = get_dataset_for_charts(st.session_state.get("active_df"))
 
-with st.container(border=True):
-    st.subheader("Chart Customization Controls")
-    c1, c2, c3, c4 = st.columns(4)
+base_df = load_base_dataset(st.session_state.get("active_df"))
 
-    with c1:
-        group_col = st.selectbox(
-            "Group By Dimension",
-            options=[col for col in ["department_name", "division_name", "rating"] if col in df_viz.columns],
-        )
-    with c2:
-        metric_choice = st.selectbox(
-            "Metric to Plot",
-            options=["Recommendation Rate (%)", "Review Count", "Average Rating", "Avg Positive Feedback"],
-        )
-    with c3:
-        plotly_style = st.selectbox(
-            "Plotly Chart Type",
-            options=["Bar Chart", "Horizontal Bar", "Bubble Summary"],
-        )
-    with c4:
-        min_rating_filter = st.slider("Minimum Star Rating", min_value=1, max_value=5, value=1)
 
-filtered_viz = df_viz[df_viz["rating"] >= min_rating_filter].copy()
+@st.fragment
+def interactive_filtered_charts(df_in: pd.DataFrame):
+    with st.container(border=True):
+        st.subheader("Multi-Select Dropdowns, Range Sliders & Search")
 
-agg_df = (
-    filtered_viz.groupby(group_col, as_index=False)
-    .agg(
-        review_count=("rating", "count"),
-        rec_rate_pct=("recommended_ind", lambda s: round(float(s.mean() * 100), 2)),
-        avg_rating=("rating", lambda s: round(float(s.mean()), 2)),
-        avg_feedback=("positive_feedback_count", lambda s: round(float(s.mean()), 2)),
-        avg_age=("age", lambda s: round(float(s.mean()), 1)),
+        # Row 1: Multi-select dropdowns + Search input
+        ms1, ms2, srch = st.columns([1.1, 1.1, 1.2])
+        with ms1:
+            dept_options = sorted(df_in["department_name"].dropna().unique().tolist())
+            selected_depts = st.multiselect(
+                "Departments (Multi-Select)",
+                options=dept_options,
+                default=dept_options,
+                key="frag_depts",
+            )
+        with ms2:
+            div_options = sorted(df_in["division_name"].dropna().unique().tolist())
+            selected_divs = st.multiselect(
+                "Divisions (Multi-Select)",
+                options=div_options,
+                default=div_options,
+                key="frag_divs",
+            )
+        with srch:
+            search_term = st.text_input(
+                "Search Reviews / Titles",
+                placeholder="e.g., stretch, size, flattering...",
+                key="frag_search",
+            ).strip()
+
+        # Row 2: Range sliders
+        sl1, sl2, sl3 = st.columns(3)
+        age_min, age_max = int(df_in["age"].min()), int(df_in["age"].max())
+        fb_min, fb_max = int(df_in["positive_feedback_count"].min()), int(df_in["positive_feedback_count"].max())
+
+        with sl1:
+            if age_min < age_max:
+                age_range = st.slider("Age Range", min_value=age_min, max_value=age_max, value=(age_min, age_max), key="frag_age")
+            else:
+                age_range = (age_min, age_max)
+        with sl2:
+            rating_range = st.slider("Star Rating Range", min_value=1, max_value=5, value=(1, 5), key="frag_rating")
+        with sl3:
+            if fb_min < fb_max:
+                fb_range = st.slider(
+                    "Positive Feedback Range", min_value=fb_min, max_value=fb_max, value=(fb_min, fb_max), key="frag_fb"
+                )
+            else:
+                fb_range = (fb_min, fb_max)
+
+    # Apply filters
+    mask = (
+        df_in["department_name"].isin(selected_depts)
+        & df_in["division_name"].isin(selected_divs)
+        & df_in["age"].between(age_range[0], age_range[1])
+        & df_in["rating"].between(rating_range[0], rating_range[1])
+        & df_in["positive_feedback_count"].between(fb_range[0], fb_range[1])
     )
-)
+    if search_term:
+        text_hit = df_in["review_text"].astype(str).str.contains(search_term, case=False, na=False, regex=False) | df_in[
+            "title"
+        ].astype(str).str.contains(search_term, case=False, na=False, regex=False)
+        mask = mask & text_hit
 
-metric_col_map = {
-    "Recommendation Rate (%)": "rec_rate_pct",
-    "Review Count": "review_count",
-    "Average Rating": "avg_rating",
-    "Avg Positive Feedback": "avg_feedback",
-}
-y_col = metric_col_map[metric_choice]
-agg_df = agg_df.sort_values(y_col, ascending=False)
+    sub = df_in[mask].copy()
 
-col_p, col_a = st.columns(2, gap="large")
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Filtered Reviews", f"{len(sub):,} / {len(df_in):,}")
+    k2.metric("Recommendation Rate", f"{sub['recommended_ind'].mean():.1%}" if len(sub) > 0 else "0.0%")
+    k3.metric("Average Rating", f"{sub['rating'].mean():.2f}" if len(sub) > 0 else "0.00")
 
-with col_p:
-    with st.container(border=True):
-        st.subheader("Plotly Interactive Chart")
-        hover_cols = {
-            group_col: True,
-            "review_count": True,
-            "rec_rate_pct": ":.2f",
-            "avg_rating": ":.2f",
-            "avg_feedback": ":.2f",
-            "avg_age": ":.1f",
-        }
+    if sub.empty:
+        st.warning("No records match the current filter and search criteria.")
+        return
 
-        if plotly_style == "Bar Chart":
+    c_left, c_right = st.columns(2, gap="large")
+
+    with c_left:
+        with st.container(border=True):
+            dept_agg = (
+                sub.groupby("department_name", as_index=False)
+                .agg(
+                    reviews=("rating", "count"),
+                    rec_rate=("recommended_ind", lambda s: round(float(s.mean() * 100), 1)),
+                    avg_rating=("rating", lambda s: round(float(s.mean()), 2)),
+                )
+                .sort_values("reviews", ascending=False)
+            )
             fig_px = px.bar(
-                agg_df,
-                x=group_col,
-                y=y_col,
-                color=group_col,
-                hover_data=hover_cols,
-                title=f"{metric_choice} by {group_col}",
+                dept_agg,
+                x="department_name",
+                y="reviews",
+                color="rec_rate",
+                hover_data={"rec_rate": ":.1f", "avg_rating": ":.2f", "reviews": True},
+                title="Reviews by Department (Color = Recommendation %)",
                 template="plotly_white",
             )
-        elif plotly_style == "Horizontal Bar":
-            fig_px = px.bar(
-                agg_df.iloc[::-1],
-                x=y_col,
-                y=group_col,
-                color=group_col,
-                orientation="h",
-                hover_data=hover_cols,
-                title=f"{metric_choice} by {group_col}",
-                template="plotly_white",
-            )
-        else:
-            fig_px = px.scatter(
-                agg_df,
-                x="avg_rating",
-                y="rec_rate_pct",
-                size="review_count",
-                color=group_col,
-                hover_name=group_col,
-                hover_data=hover_cols,
-                size_max=42,
-                title="Avg Rating vs. Recommendation Rate (Bubble = Review Volume)",
-                template="plotly_white",
-            )
+            fig_px.update_layout(margin=dict(l=10, r=10, t=45, b=10), height=370)
+            st.plotly_chart(fig_px, width="stretch")
 
-        fig_px.update_layout(showlegend=False, margin=dict(l=10, r=10, t=45, b=10), height=410)
-        st.plotly_chart(fig_px, width="stretch")
-
-with col_a:
-    with st.container(border=True):
-        st.subheader("Altair Interactive Breakdown")
-        alt_metric_choice = st.selectbox(
-            "Altair Rating Breakdown Mode",
-            options=["Stacked Review Counts", "Normalized Share (%)"],
-            key="alt_mode_select",
-        )
-
-        stack_mode = "normalize" if alt_metric_choice == "Normalized Share (%)" else "zero"
-        y_title = "Share of Reviews" if stack_mode == "normalize" else "Number of Reviews"
-
-        alt_chart = (
-            alt.Chart(filtered_viz)
-            .mark_bar()
-            .encode(
-                x=alt.X("rating:O", title="Star Rating"),
-                y=alt.Y("count():Q", stack=stack_mode, title=y_title),
-                color=alt.Color(
-                    "recommendation_label:N",
-                    title="Recommendation",
-                    scale=alt.Scale(
-                        domain=["Recommended (1)", "Not Recommended (0)"],
-                        range=["#2A9D8F", "#E63946"],
+    with c_right:
+        with st.container(border=True):
+            sub["rec_status"] = np.where(sub["recommended_ind"] == 1, "Recommended (1)", "Not Recommended (0)")
+            chart_alt = (
+                alt.Chart(sub)
+                .mark_bar()
+                .encode(
+                    x=alt.X("rating:O", title="Star Rating"),
+                    y=alt.Y("count():Q", title="Review Count"),
+                    color=alt.Color(
+                        "rec_status:N",
+                        title="Status",
+                        scale=alt.Scale(
+                            domain=["Recommended (1)", "Not Recommended (0)"],
+                            range=["#2A9D8F", "#E63946"],
+                        ),
                     ),
-                ),
-                tooltip=[
-                    alt.Tooltip("rating:O", title="Star Rating"),
-                    alt.Tooltip("recommendation_label:N", title="Status"),
-                    alt.Tooltip("count():Q", title="Review Count"),
-                    alt.Tooltip("mean(age):Q", title="Avg Age", format=".1f"),
-                    alt.Tooltip("mean(positive_feedback_count):Q", title="Avg Feedback", format=".2f"),
-                ],
+                    tooltip=[
+                        alt.Tooltip("rating:O", title="Rating"),
+                        alt.Tooltip("rec_status:N", title="Status"),
+                        alt.Tooltip("count():Q", title="Count"),
+                        alt.Tooltip("mean(age):Q", title="Avg Age", format=".1f"),
+                    ],
+                )
+                .properties(height=370, title="Star Rating Distribution by Recommendation")
+                .interactive()
             )
-            .properties(height=365, title="Rating vs. Recommendation Status with Custom Tooltips")
-            .interactive()
-        )
-        st.altair_chart(alt_chart, width="stretch")
+            st.altair_chart(chart_alt, width="stretch")
 
-st.subheader("Aggregated Summary Table")
-st.dataframe(agg_df, width="stretch", hide_index=True)
+
+interactive_filtered_charts(base_df)

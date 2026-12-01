@@ -7,7 +7,6 @@ from sklearn.decomposition import LatentDirichletAllocation
 from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
 
 st.header("Review NLP, TF-IDF N-Grams & LDA Topics")
-st.caption("Sentiment-distinctive 1–3-grams, neutral-term filtering, and topic modeling on active review text")
 
 DEFAULT_REVIEWS = pd.DataFrame(
     {
@@ -46,13 +45,12 @@ def resolve_reviews_frame(source_df: pd.DataFrame | None) -> tuple[pd.DataFrame,
         sub = sub[sub["review_text"].str.strip().str.len() > 0]
         if len(sub) >= 4:
             if "recommended_ind" not in sub.columns or sub["recommended_ind"].nunique() < 2:
-                # Derive proxy sentiment from rating if available, else split evenly
                 if "rating" in source_df.columns:
                     sub["recommended_ind"] = (pd.to_numeric(source_df.loc[sub.index, "rating"], errors="coerce") >= 4).astype(int)
                 else:
                     sub["recommended_ind"] = [1 if i % 2 == 0 else 0 for i in range(len(sub))]
             return sub.reset_index(drop=True), f"Using active session dataset ({len(sub):,} non-empty reviews)"
-    return DEFAULT_REVIEWS, "Using default sample review corpus (upload/load a dataset with `review_text` on Page 1 to analyze your own reviews)"
+    return DEFAULT_REVIEWS, "Using default sample review corpus a dataset with `review_text`"
 
 @st.cache_data
 def compute_sentiment_ngrams_cached(data_hash: int, reviews_df: pd.DataFrame, neutral_ratio_cutoff: float):
@@ -148,9 +146,6 @@ with g2:
         ax_n.grid(axis="x", linestyle="--", alpha=0.3)
         plt.tight_layout()
         st.pyplot(fig_n, width="stretch")
-
-with st.expander(f"Dynamically Filtered Neutral N-Grams ({len(dropped_neutral)} removed)"):
-    st.write(", ".join(dropped_neutral[:30]) if dropped_neutral else "None at current threshold.")
 
 st.subheader(f"LDA Topic Clusters (K = {k_topics})")
 topics_df = fit_lda_topics_cached(rev_sig, rev_df["review_text"].tolist(), k_topics)
