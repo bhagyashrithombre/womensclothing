@@ -1,4 +1,3 @@
-```markdown
 # Women's Clothing E-Commerce — End-to-End ML, NLP & Streamlit Studio
 
 An end-to-end Machine Learning, Natural Language Processing (NLP), Explainable AI (SHAP), and interactive Streamlit dashboard project built on the **Women's Clothing E-Commerce** dataset (`womens_clothing.csv`, $N = 1,500$) to predict customer recommendations (`recommended_ind`), model spending patterns, analyze review sentiment and topics, and serve interactive predictions locally.
@@ -172,6 +171,4 @@ Fine-tune and save a Transformer sentiment model locally for `pages/5_transforme
 
 ```bash
 python train_transformer_sentiment.py
-```
-
 ```
