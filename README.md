@@ -1,28 +1,52 @@
+```markdown
 # Women's Clothing E-Commerce — End-to-End ML, NLP & Streamlit Studio
 
-An end-to-end Machine Learning, Natural Language Processing (NLP), Explainable AI (SHAP), and interactive Streamlit dashboard project built around the **Women's Clothing E-Commerce** dataset (`womens_clothing.csv`, $N = 1,500$), predicting customer product recommendations (`recommended_ind`).
+An end-to-end Machine Learning, Natural Language Processing (NLP), Explainable AI (SHAP), and interactive Streamlit dashboard project built on the **Women's Clothing E-Commerce** dataset (`womens_clothing.csv`, $N = 1,500$) to predict customer recommendations (`recommended_ind`), model spending patterns, analyze review sentiment and topics, and serve interactive predictions locally.
 
 ---
 
 ## Table of Contents
 
 1. [Project Overview](#project-overview)
-2. [Repository Structure](#repository-structure)
-3. [Methodology & Key Findings](#methodology--key-findings)
-4. [Interactive Dashboard & App Features](#interactive-dashboard--app-features)
-5. [Installation & Setup](#installation--setup)
-6. [Running the Streamlit Dashboard](#running-the-streamlit-dashboard)
-7. [Saved Artifacts & Exported Pipelines](#saved-artifacts--exported-pipelines)
+2. [End-to-End Project Explanation](#end-to-end-project-explanation)
+3. [Repository Structure](#repository-structure)
+4. [Model Benchmarks & Key Findings](#model-benchmarks--key-findings)
+5. [Interactive Dashboard & App Features](#interactive-dashboard--app-features)
+6. [Installation & Setup](#installation--setup)
+7. [Running the Streamlit Dashboard](#running-the-streamlit-dashboard)
+8. [Saved Artifacts & Exported Pipelines](#saved-artifacts--exported-pipelines)
 
 ---
 
 ## Project Overview
 
 - **Primary Classification Target:** `recommended_ind` (`1` = Recommended, `0` = Not Recommended)
-- **Core Predictive Features:**
-  - **Tabular & Engineered Features:** `rating`, `age`, `positive_feedback_count`, `department_name`, `high_rating` (`rating >= 4`), `log_feedback` ($\log(1 + \text{positive\_feedback\_count})$), and interaction term `rating_x_age` ($\text{rating} \times \text{age}$).
-  - **NLP & Text Features:** Domain-cleaned clothing fit phrases (`true_to_size`, `runs_small`, `size_down`, `no_stretch`), NER-filtered and POS-aware tokens, differential TF-IDF n-grams (`1-3`-grams), Word2Vec/SVD semantic embeddings, LDA topic distributions, and fine-tuned Transformer (`DistilBERT` / `RoBERTa`) sentiment probabilities.
-- **Leak-Free Architecture:** All scalers, one-hot encoders, feature selectors (RFE / PCA), TF-IDF vectorizers, and classifiers are encapsulated inside `scikit-learn` `Pipeline` and `ColumnTransformer` objects evaluated via **Stratified K-Fold Cross-Validation** (`k=5`, `k=10`) and **Leave-One-Out Cross-Validation (LOOCV)**.
+- **Secondary Regression Target:** `yearly_amount_spent` (modeled with polynomial/interaction features, feature selection, and cross-validation)
+- **Core Features:**
+  - **Tabular & Engineered Features:** `rating`, `age`, `positive_feedback_count`, `department_name`, `division_name`, `high_rating` (`rating >= 4`), `log_feedback` ($\log(1 + \text{positive\_feedback\_count})$), and `rating_x_age` ($\text{rating} \times \text{age}$).
+  - **NLP & Text Features:** Domain-cleaned clothing fit cues (`true_to_size`, `runs_small`, `size_down`, `no_stretch`), negation-aware tokens, differential TF-IDF `1-3`-grams with neutral-term filtering, Word2Vec embeddings, LDA topics, and fine-tuned Transformer (`DistilBERT` / `RoBERTa` / `BERT`) sentiment scores.
+
+---
+
+## End-to-End Project Explanation
+
+### 1. Data Cleaning, Preprocessing & Feature Engineering
+- **Schema Normalization & Validation:** Column names are standardized to `snake_case`, data types are parsed safely, duplicates are removed, and missing or out-of-range values are handled via imputation (such as KNN/MICE or median/mean/domain fallbacks) and bounding/capping.
+- **Leak-Free Pipelines:** Scaling (`StandardScaler`, `MinMaxScaler`, `RobustScaler`, power transforms), one-hot/ordinal encoding, feature selection, and model fitting are placed inside `ColumnTransformer` and `Pipeline` objects so preprocessing occurs strictly inside cross-validation folds.
+- **Domain Feature Engineering:** Because `recommended_ind` jumps sharply around ratings of `4` and above, features such as `high_rating` (`rating >= 4`), `log_feedback`, and `rating_x_age` help linear and tree models capture non-linear rating thresholds and age-rating interactions.
+
+### 2. Exploratory Data Analysis, Segmentation & Regression
+- **EDA & Customer Segmentation:** Combines univariate and bivariate analysis across ratings, departments, and divisions with correlation analysis, clustering/segmentation (such as Gaussian Mixture Models and age grouping), and review verbosity/sentiment checks.
+- **Spending Regression (`yearly_amount_spent`):** Evaluates linear regression with polynomial and interaction terms alongside `SelectKBest` and `RFE` inside `KFold` cross-validation, paired with residual and normal Q-Q diagnostics.
+
+### 3. Classification Modeling, Dimensionality Reduction & SHAP Explainability
+- **Multi-Model Benchmarking:** Compares Logistic Regression (`L1`/`L2`), Random Forest, Gradient Boosting, HistGradientBoosting/XGBoost, and Linear/Polynomial SVM using Stratified K-Fold cross-validation across Accuracy, Precision, Recall, F1-score, ROC-AUC, and fit latency.
+- **Feature Selection & PCA:** Tests `RFE` and `PCA` inside pipelines to balance predictive accuracy, ROC-AUC, and training speed.
+- **Global & Local Interpretability:** Uses SHAP (`TreeExplainer` / `LinearExplainer`) and local probability-shift explanations to show which features drive a recommendation overall and how individual inputs shift a single prediction toward `Recommended (1)` or `Not Recommended (0)`.
+
+### 4. Review NLP, Topic Modeling & Transformer Sentiment
+- **Differential N-Grams & LDA:** Extracts sentiment-distinctive `1-3`-grams (`recommended_ind = 1` vs. `0`), filters neutral terms dynamically, and clusters review themes with Latent Dirichlet Allocation (LDA).
+- **Transformer Sentiment Analysis:** Supports fine-tuning and real-time inference with pre-trained Transformers (`DistilBERT`, `RoBERTa`, `BERT`) to score custom review text and visualize sentiment trends across star ratings and departments.
 
 ---
 
@@ -31,15 +55,18 @@ An end-to-end Machine Learning, Natural Language Processing (NLP), Explainable A
 ```text
 womens_clothing_project/
 ├── app.py                                   # Streamlit entry point: page config, responsive CSS & sidebar nav
+├── train_transformer_sentiment.py           # Fine-tuning script for DistilBERT / RoBERTa / BERT sentiment
 ├── run_app.bat                              # One-click Windows launcher (.venv setup, deps & Streamlit)
 ├── run_app.sh                               # One-click macOS / Linux launcher
 ├── pages/
 │   ├── 1_overview_and_eda.py                # Dataset upload, KPIs, fragment filters & Plotly/Altair charts
 │   ├── 2_model_benchmarks.py                # 5-fold Stratified CV metrics, heatmap & fold stability curves
 │   ├── 3_nlp_and_topics.py                  # Differential TF-IDF 1-3-grams, neutral filter & LDA topics
-│   └── 4_live_scorer.py                     # Multi-model real-time & batch scorer with SHAP/local explanations
+│   ├── 4_live_scorer.py                     # Multi-model real-time & batch CSV scorer with SHAP/local shifts
+│   └── 5_transformer_sentiment.py           # Real-time custom review sentiment & trend charts
 ├── models/
-│   └── best_recommended_rf_pipeline.joblib  # Exported leak-free inference pipeline
+│   ├── best_recommended_rf_pipeline.joblib  # Exported leak-free inference pipeline
+│   └── sentiment_transformer/               # Saved fine-tuned Transformer checkpoint & tokenizer
 ├── womens_clothing.csv                      # E-commerce dataset (place in project root or data/)
 ├── requirements.txt                         # Python dependencies
 └── README.md                                # Project documentation
@@ -47,11 +74,9 @@ womens_clothing_project/
 
 ---
 
-## Methodology & Key Findings
+## Model Benchmarks & Key Findings
 
-### 1. Model Comparison & Trade-Off Ranking (5-Fold Stratified CV)
-
-Models are benchmarked on accuracy, precision, recall, F1-score, ROC-AUC, and fit latency:
+5-fold Stratified K-Fold cross-validation results on `recommended_ind`:
 
 | Rank | Model | Accuracy | Precision | Recall | F1-Score | ROC-AUC | Mean Fit Time (s) |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -62,29 +87,14 @@ Models are benchmarked on accuracy, precision, recall, F1-score, ROC-AUC, and fi
 | **5** | **Random Forest (Tuned)** | 0.9227 | 0.9477 | **0.9525** | **0.9500** | 0.8825 | 0.5064 |
 | **6** | **HistGradientBoosting / XGBoost Tuned** | 0.9153 | 0.9397 | 0.9516 | 0.9455 | 0.8834 | 0.3219 |
 
-### 2. Dimensionality Reduction & Feature Selection
-
-- **RFE (`top 5` features) + Logistic Regression:** Maintains `0.9227` accuracy and `0.9499` F1 while lifting ROC-AUC to `0.8855`.
-- **PCA (`5` components, `91.81%` explained variance) + Logistic Regression:** Achieves `0.8867` ROC-AUC and `0.0281s` per-fold training speed.
-
-### 3. Model Interpretability (Global & Local SHAP)
-
-- **Top Predictive Drivers:** `high_rating` (`rating >= 4`) and `rating` are the primary global drivers across Logistic Regression, Random Forest, and Gradient Boosting, followed by `rating_x_age`, `age`, and engagement signals (`positive_feedback_count` / `log_feedback`).
-- **Local Waterfall Explanations:** Break down how each attribute shifts an individual review's predicted probability toward `Recommended (1)` or `Not Recommended (0)`.
-
-### 4. Advanced NLP & Topic Modeling
-
-- **Context-Aware Preprocessing:** Preserves negations (`not`, `no`, `without`) and apparel fit phrases (`true_to_size`, `runs_small`, `size_down`, `no_stretch`) while filtering non-product named entities (`PERSON`, `GPE`, `ORG`).
-- **Sentiment N-Grams & Topic Discovery:** Uses differential TF-IDF (`1-3`-grams) with dynamic neutral-term removal and coherence-optimized Latent Dirichlet Allocation (LDA) with interactive `pyLDAvis` exploration.
-
 ---
 
 ## Interactive Dashboard & App Features
 
-- **Cached File Upload & Session Sharing:** Upload `.csv` or `.xlsx` files cached via `@st.cache_data`, stored in `st.session_state["active_df"]`, and shared across EDA, model benchmarking, NLP, and batch scoring pages (with automatic fallback to local or simulated `N = 1,500` data).
-- **Fragment-Isolated Dynamic Filtering (`@st.fragment`):** Filter charts and review corpora using multi-select dropdowns, range sliders, and keyword search with one-click reset callbacks without reloading the entire application.
-- **Interactive Visualizations & Tooltips:** Dynamic **Plotly** (bar, horizontal bar, bubble summary) and **Altair** (stacked vs. normalized rating breakdowns) charts with custom hover tooltips and responsive CSS for desktop, tablet, and mobile screens.
-- **Multi-Model Prediction, Confidence & Explainability:** Switch across pre-trained models (`Random Forest (Tuned)`, `Logistic Regression (L2)`, `Gradient Boosting (Early Stop)`, `SVM (Linear, C=0.1)`), tune decision thresholds, inspect class probabilities and confidence scores, view SHAP or local probability-shift attributions, and score single reviews or batch files with CSV export.
+- **Cached File Upload & Session Sharing:** Upload `.csv` or `.xlsx` files cached via `@st.cache_data`, stored in `st.session_state["active_df"]`, and shared across pages with safe fallback data.
+- **Fragment-Isolated Dynamic Filtering (`@st.fragment`):** Filter charts and review corpora via multi-select dropdowns, range sliders, and search boxes with one-click reset callbacks without full-app reloads.
+- **Interactive Visualizations & Tooltips:** Dynamic **Plotly** and **Altair** charts with custom hover tooltips and responsive styling across screen sizes.
+- **Multi-Model Prediction, Batch CSV Validation & Explainability:** Switch across models, validate and repair batch CSVs with pre-prediction summary charts, inspect confidence scores and SHAP/local attributions, and analyze custom review text with Transformer sentiment models.
 
 ---
 
@@ -95,7 +105,7 @@ Models are benchmarked on accuracy, precision, recall, F1-score, ROC-AUC, and fi
    cd womens_clothing_project
    ```
 
-2. **Create and activate a virtual environment (recommended):**
+2. **Create and activate a virtual environment:**
    ```bash
    python -m venv .venv
    # Windows:
@@ -109,9 +119,9 @@ Models are benchmarked on accuracy, precision, recall, F1-score, ROC-AUC, and fi
    pip install -r requirements.txt
    ```
 
-4. **Optional spaCy language model for NER & POS tagging:**
+4. **Optional Transformer packages:**
    ```bash
-   python -m spacy download en_core_web_sm
+   pip install torch transformers
    ```
 
 ---
@@ -131,19 +141,37 @@ Models are benchmarked on accuracy, precision, recall, F1-score, ROC-AUC, and fi
 
 ### Option B: Direct Streamlit Command
 
-Place `womens_clothing.csv` in the project root (or `data/womens_clothing.csv`) and launch the multi-page application:
-
 ```bash
 streamlit run app.py
 ```
 
 ### Dashboard Pages
 
-- **Overview & EDA (`pages/1_overview_and_eda.py`):** File upload, dynamic search/filter/sort table, CSV export, fragment-powered chart filters, and interactive Plotly & Altair visualizations.
+- **Overview & EDA (`pages/1_overview_and_eda.py`):** File upload, KPI summary cards, fragment-powered filters, and interactive Plotly & Altair visualizations.
 - **Model Benchmarks (`pages/2_model_benchmarks.py`):** 5-fold Stratified CV comparison table, composite trade-off ranking, metric/speed heatmap, and fold-by-fold F1 stability curves.
 - **NLP & Topics (`pages/3_nlp_and_topics.py`):** Fragment-filtered review explorer, interactive neutral-term filter slider, positive vs. negative TF-IDF `1-3`-gram bar charts, and dynamic LDA topic cluster exploration.
-- **Live Predictor (`pages/4_live_scorer.py`):** Multi-model selector, real-time single-customer and batch CSV/XLSX scorer, confidence readout, and SHAP / local feature attribution visuals.
+- **Live Predictor (`pages/4_live_scorer.py`):** Multi-model selector, single-customer and validated batch CSV scorer, confidence scores, and SHAP / local feature attribution visuals.
+- **Transformer Sentiment (`pages/5_transformer_sentiment.py`):** Real-time custom review sentiment scoring and sentiment trend charts across ratings and departments.
 
 ---
 
+## Saved Artifacts & Exported Pipelines
 
+Export your trained scikit-learn pipeline for live scoring in `pages/4_live_scorer.py`:
+
+```python
+from pathlib import Path
+import joblib
+
+Path("models").mkdir(parents=True, exist_ok=True)
+best_rf_pipe.fit(X_lr, y_lr)
+joblib.dump(best_rf_pipe, "models/best_recommended_rf_pipeline.joblib")
+```
+
+Fine-tune and save a Transformer sentiment model locally for `pages/5_transformer_sentiment.py`:
+
+```bash
+python train_transformer_sentiment.py
+```
+
+```
