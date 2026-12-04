@@ -43,6 +43,7 @@ page_definitions = [
     ("pages/model_benchmarks.py", "Model Benchmarks", False),
     ("pages/nlp_and_topics.py", "NLP & Topics", False),
     ("pages/live_scorer.py", "Live Predictor", False),
+    ("pages/transformer_sentiment.py", "Transformer Sentiment", False)
 ]
 
 pages = [

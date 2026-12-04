@@ -1,322 +1,325 @@
+from io import BytesIO
 from pathlib import Path
 import joblib
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import plotly.express as px
 import streamlit as st
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
-from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.svm import SVC
 
-try:
-    import shap
+st.header("Batch CSV Upload, Validation & Recommendation Prediction")
+st.caption(
+    "Upload a CSV file, inspect validation diagnostics and summary visuals, repair missing/invalid values, and generate predictions."
+)
 
-    HAS_SHAP = True
-except ImportError:
-    HAS_SHAP = False
-
-st.header("Multi-Model Predictor & Visual Explanations")
-
-NUM_COLS = [
+REQUIRED_FEATURES = ["age", "rating", "positive_feedback_count", "department_name"]
+ENGINEERED_COLS = [
     "age",
     "rating",
     "positive_feedback_count",
+    "department_name",
     "high_rating",
     "log_feedback",
     "rating_x_age",
 ]
-CAT_COLS = ["department_name"]
-ALL_COLS = NUM_COLS + CAT_COLS
-
-MODEL_SPECS = {
-    "Random Forest (Tuned)": {
-        "joblib_candidates": [
-            Path("models/best_recommended_rf_pipeline.joblib"),
-            Path("best_recommended_rf_pipeline.joblib"),
-        ],
-        "estimator": RandomForestClassifier(
-            n_estimators=200,
-            max_depth=8,
-            class_weight="balanced",
-            random_state=42,
-            n_jobs=-1,
-        ),
-    },
-    "Logistic Regression (L2)": {
-        "joblib_candidates": [
-            Path("models/best_recommended_lr_pipeline.joblib"),
-            Path("best_recommended_lr_pipeline.joblib"),
-        ],
-        "estimator": LogisticRegression(
-            penalty="l2",
-            C=1.0,
-            class_weight="balanced",
-            max_iter=1000,
-            random_state=42,
-        ),
-    },
-    "Gradient Boosting (Early Stop)": {
-        "joblib_candidates": [
-            Path("models/best_recommended_gb_pipeline.joblib"),
-            Path("best_recommended_gb_pipeline.joblib"),
-        ],
-        "estimator": GradientBoostingClassifier(
-            learning_rate=0.05,
-            max_depth=2,
-            subsample=0.80,
-            n_estimators=250,
-            n_iter_no_change=12,
-            validation_fraction=0.15,
-            tol=1e-4,
-            random_state=42,
-        ),
-    },
-    "SVM (Linear, C=0.1)": {
-        "joblib_candidates": [
-            Path("models/best_recommended_svm_pipeline.joblib"),
-            Path("best_recommended_svm_pipeline.joblib"),
-        ],
-        "estimator": SVC(
-            kernel="linear",
-            C=0.1,
-            class_weight="balanced",
-            probability=True,
-            random_state=42,
-        ),
-    },
-}
-
-
-def make_features(age: int, rating: int, pos_feedback: int, dept: str) -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            "age": [int(age)],
-            "rating": [int(rating)],
-            "positive_feedback_count": [int(pos_feedback)],
-            "department_name": [str(dept)],
-            "high_rating": [int(int(rating) >= 4)],
-            "log_feedback": [float(np.log1p(max(0, int(pos_feedback))))],
-            "rating_x_age": [int(int(rating) * int(age))],
-        }
-    )[ALL_COLS]
-
-
-@st.cache_data
-def get_reference_training_data(session_df: pd.DataFrame | None) -> tuple[pd.DataFrame, np.ndarray]:
-    req = {"age", "rating", "positive_feedback_count", "department_name", "recommended_ind"}
-    if session_df is not None and req.issubset(set(session_df.columns)):
-        sub = session_df.dropna(subset=list(req)).copy()
-        if len(sub) >= 30 and sub["recommended_ind"].nunique() == 2:
-            df_x = pd.DataFrame(
-                {
-                    "age": pd.to_numeric(sub["age"], errors="coerce").fillna(35).astype(int),
-                    "rating": pd.to_numeric(sub["rating"], errors="coerce").fillna(4).astype(int),
-                    "positive_feedback_count": (
-                        pd.to_numeric(sub["positive_feedback_count"], errors="coerce")
-                        .fillna(0)
-                        .clip(lower=0)
-                        .astype(int)
-                    ),
-                    "department_name": sub["department_name"].astype(str),
-                }
-            )
-            df_x["high_rating"] = (df_x["rating"] >= 4).astype(int)
-            df_x["log_feedback"] = np.log1p(df_x["positive_feedback_count"])
-            df_x["rating_x_age"] = df_x["rating"] * df_x["age"]
-            y_out = pd.to_numeric(sub["recommended_ind"], errors="coerce").fillna(0).astype(int).to_numpy()
-            return df_x[ALL_COLS], y_out
-
-    rng = np.random.default_rng(42)
-    n = 1500
-    age = rng.integers(18, 85, size=n)
-    rating = rng.choice([1, 2, 3, 4, 5], size=n, p=[0.0373, 0.0660, 0.1187, 0.2160, 0.5620])
-    pos_fb = rng.poisson(lam=2.5, size=n)
-    dept = rng.choice(
-        ["Dresses", "Bottoms", "Trend", "Tops", "Intimate", "Jackets"],
-        size=n,
-        p=[277 / 1500, 259 / 1500, 248 / 1500, 245 / 1500, 243 / 1500, 228 / 1500],
-    )
-    prob_rec = np.where(rating >= 4, 0.958, np.where(rating == 3, 0.191, 0.145))
-    y_sim = rng.binomial(1, prob_rec)
-    df_sim = pd.DataFrame(
-        {
-            "age": age,
-            "rating": rating,
-            "positive_feedback_count": pos_fb,
-            "department_name": dept,
-            "high_rating": (rating >= 4).astype(int),
-            "log_feedback": np.log1p(pos_fb),
-            "rating_x_age": rating * age,
-        }
-    )[ALL_COLS]
-    return df_sim, y_sim
+MODEL_CANDIDATES = [
+    Path("models/best_recommended_rf_pipeline.joblib"),
+    Path("best_recommended_rf_pipeline.joblib"),
+]
 
 
 @st.cache_resource
-def load_or_build_model(model_name: str, data_sig: int, X_ref: pd.DataFrame, y_ref: np.ndarray):
-    spec = MODEL_SPECS[model_name]
-    for path in spec["joblib_candidates"]:
+def load_inference_pipeline():
+    for path in MODEL_CANDIDATES:
         if path.exists():
-            return joblib.load(path), f"Loaded saved artifact: `{path}`"
-
-    prep = ColumnTransformer(
-        [
-            ("num", StandardScaler(), NUM_COLS),
-            ("cat", OneHotEncoder(drop="first", handle_unknown="ignore"), CAT_COLS),
-        ]
-    )
-    pipe = Pipeline([("prep", prep), ("clf", spec["estimator"])])
-    pipe.fit(X_ref, y_ref)
-    return pipe, "Fitted in-memory reference pipeline (export `.joblib` to `models/` to skip fitting)"
+            return joblib.load(path), str(path)
+    return None, None
 
 
-def get_transformed_feature_names(pipe: Pipeline) -> list[str]:
-    names = list(NUM_COLS)
-    try:
-        prep = pipe.named_steps.get("prep")
-        if prep is not None and "cat" in prep.named_transformers_:
-            ohe = prep.named_transformers_["cat"]
-            names.extend(list(ohe.get_feature_names_out(CAT_COLS)))
-    except Exception:
-        pass
-    return names
+@st.cache_data(show_spinner="Reading and validating CSV...")
+def read_uploaded_csv(file_bytes: bytes) -> tuple[pd.DataFrame | None, str | None]:
+    if not file_bytes or len(file_bytes) == 0:
+        return None, "The uploaded CSV file is empty (0 bytes)."
 
-
-def compute_local_attribution(
-    pipe: Pipeline, row_df: pd.DataFrame, X_ref: pd.DataFrame, model_name: str
-) -> tuple[pd.DataFrame, str]:
-    clf = pipe.named_steps.get("clf")
-    prep = pipe.named_steps.get("prep")
-
-    if HAS_SHAP and prep is not None and clf is not None:
+    for encoding in ("utf-8", "latin-1"):
         try:
-            X_row_t = prep.transform(row_df)
-            X_ref_t = prep.transform(X_ref.iloc[:200])
-            if hasattr(X_row_t, "toarray"):
-                X_row_t = X_row_t.toarray()
-            if hasattr(X_ref_t, "toarray"):
-                X_ref_t = X_ref_t.toarray()
-
-            feat_names = get_transformed_feature_names(pipe)
-            if isinstance(clf, (RandomForestClassifier, GradientBoostingClassifier)):
-                explainer = shap.TreeExplainer(clf)
-                sv = explainer.shap_values(X_row_t)
-                if isinstance(sv, list):
-                    vals = np.asarray(sv[1] if len(sv) > 1 else sv[0])[0]
-                else:
-                    arr = np.asarray(sv)
-                    vals = arr[0, :, 1] if arr.ndim == 3 else arr[0]
-                if len(vals) == len(feat_names):
-                    df_att = pd.DataFrame({"feature": feat_names, "attribution": vals})
-                    df_att = df_att.reindex(df_att["attribution"].abs().sort_values(ascending=False).index)
-                    return df_att.head(8), "SHAP (TreeExplainer — Class 1)"
-            elif isinstance(clf, LogisticRegression):
-                explainer = shap.LinearExplainer(clf, X_ref_t)
-                vals = np.asarray(explainer.shap_values(X_row_t))[0]
-                if len(vals) == len(feat_names):
-                    df_att = pd.DataFrame({"feature": feat_names, "attribution": vals})
-                    df_att = df_att.reindex(df_att["attribution"].abs().sort_values(ascending=False).index)
-                    return df_att.head(8), "SHAP (LinearExplainer — Class 1 Log-Odds)"
+            df = pd.read_csv(BytesIO(file_bytes), encoding=encoding)
+            if df.empty or len(df.columns) == 0:
+                return None, "The CSV file contains headers but zero data rows."
+            df.columns = [str(c).strip().lower().replace(" ", "_") for c in df.columns]
+            return df, None
         except Exception:
-            pass
+            continue
+    return None, "Unable to parse file as a valid CSV (check delimiter and UTF-8/Latin-1 encoding)."
 
-    base_prob = float(pipe.predict_proba(row_df)[0, 1])
-    shifts = []
-    for col in ALL_COLS:
-        perturbed = row_df.copy()
-        if col in NUM_COLS:
-            perturbed[col] = float(X_ref[col].median())
-        else:
-            perturbed[col] = str(X_ref[col].mode().iloc[0])
-        alt_prob = float(pipe.predict_proba(perturbed)[0, 1])
-        shifts.append({"feature": col, "attribution": round(base_prob - alt_prob, 4)})
 
-    df_local = pd.DataFrame(shifts)
-    df_local = df_local.reindex(df_local["attribution"].abs().sort_values(ascending=False).index)
-    mode_label = (
-        f"Local LIME-Style Probability Shift ({model_name})"
-        if not HAS_SHAP
-        else f"Local Probability Shift ({model_name})"
+def validate_and_clean_batch(
+    raw_df: pd.DataFrame,
+    imputation_strategy: str,
+    clamp_outliers: bool,
+) -> tuple[pd.DataFrame, pd.DataFrame, list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    audit_rows: list[dict] = []
+
+    present_cols = set(raw_df.columns)
+    missing_req = [c for c in REQUIRED_FEATURES if c not in present_cols]
+    if missing_req:
+        warnings.append(
+            f"Missing columns {missing_req} were auto-populated with safe defaults so inference can proceed."
+        )
+
+    df_work = raw_df.copy()
+
+    default_values = {
+        "age": 35.0,
+        "rating": 4.0,
+        "positive_feedback_count": 0.0,
+        "department_name": "Dresses",
+    }
+    for col, fallback_val in default_values.items():
+        if col not in df_work.columns:
+            df_work[col] = fallback_val
+
+    num_specs = {
+        "age": (18.0, 100.0, 35.0),
+        "rating": (1.0, 5.0, 4.0),
+        "positive_feedback_count": (0.0, 10000.0, 0.0),
+    }
+
+    for col, (low_b, high_b, domain_def) in num_specs.items():
+        raw_series = df_work[col]
+        orig_nulls = int(raw_series.isna().sum())
+        coerced = pd.to_numeric(raw_series, errors="coerce")
+        bad_types = int(coerced.isna().sum() - orig_nulls)
+
+        out_of_range = 0
+        if clamp_outliers:
+            valid_mask = coerced.notna()
+            out_of_range = int(((coerced < low_b) | (coerced > high_b)).sum())
+            coerced = coerced.clip(lower=low_b, upper=high_b)
+
+        df_work[col] = coerced
+        audit_rows.append(
+            {
+                "Column": col,
+                "Original Nulls": orig_nulls,
+                "Invalid Non-Numeric": bad_types,
+                "Out-of-Range Clamped": out_of_range,
+            }
+        )
+
+    dept_nulls = int(df_work["department_name"].isna().sum())
+    df_work["department_name"] = (
+        df_work["department_name"]
+        .fillna("Unknown")
+        .astype(str)
+        .str.strip()
+        .replace({"": "Unknown", "nan": "Unknown", "None": "Unknown"})
     )
-    return df_local.head(8), mode_label
-
-
-default_model = st.session_state.get("selected_model", "Random Forest (Tuned)")
-if default_model not in MODEL_SPECS:
-    default_model = "Random Forest (Tuned)"
-
-ctrl_top1, ctrl_top2 = st.columns([1.3, 1.0])
-with ctrl_top1:
-    chosen_model = st.selectbox(
-        "Select Pre-Trained Model",
-        options=list(MODEL_SPECS.keys()),
-        index=list(MODEL_SPECS.keys()).index(default_model),
+    audit_rows.append(
+        {
+            "Column": "department_name",
+            "Original Nulls": dept_nulls,
+            "Invalid Non-Numeric": 0,
+            "Out-of-Range Clamped": 0,
+        }
     )
-    st.session_state["selected_model"] = chosen_model
 
-with ctrl_top2:
-    threshold = st.slider("Decision Threshold", min_value=0.10, max_value=0.90, value=0.50, step=0.05)
+    if imputation_strategy == "Drop rows with missing values":
+        before_n = len(df_work)
+        df_work = df_work.dropna(subset=["age", "rating", "positive_feedback_count"]).reset_index(drop=True)
+        dropped_n = before_n - len(df_work)
+        if dropped_n > 0:
+            warnings.append(f"Dropped {dropped_n:,} row(s) containing missing numeric values.")
+        if df_work.empty:
+            errors.append("All rows were dropped because every row had at least one missing numeric value.")
+            return df_work, pd.DataFrame(audit_rows), errors, warnings
+    else:
+        for col, (_, _, domain_def) in num_specs.items():
+            if df_work[col].isna().any():
+                if imputation_strategy == "Median imputation" and df_work[col].notna().any():
+                    fill_v = float(df_work[col].median())
+                elif imputation_strategy == "Mean imputation" and df_work[col].notna().any():
+                    fill_v = float(df_work[col].mean())
+                else:
+                    fill_v = domain_def
+                df_work[col] = df_work[col].fillna(fill_v)
 
-X_ref, y_ref = get_reference_training_data(st.session_state.get("active_df"))
-data_sig = int(pd.util.hash_pandas_object(X_ref, index=False).sum() + y_ref.sum())
-pipe, model_status = load_or_build_model(chosen_model, data_sig, X_ref, y_ref)
-st.caption(model_status)
+    df_work["age"] = df_work["age"].round().astype(int)
+    df_work["rating"] = df_work["rating"].round().astype(int)
+    df_work["positive_feedback_count"] = df_work["positive_feedback_count"].round().astype(int)
 
-left_col, right_col = st.columns([1.0, 1.2], gap="large")
+    df_work["high_rating"] = (df_work["rating"] >= 4).astype(int)
+    df_work["log_feedback"] = np.log1p(df_work["positive_feedback_count"].clip(lower=0))
+    df_work["rating_x_age"] = df_work["rating"] * df_work["age"]
 
-with left_col:
+    return df_work, pd.DataFrame(audit_rows), errors, warnings
+
+
+def generate_sample_template() -> bytes:
+    sample = pd.DataFrame(
+        {
+            "clothing_id": [101, 205, 309, 412, 518],
+            "age": [34, 47, None, 29, 61],
+            "title": ["Flattering fit", "Runs small", "Great staple", "Disappointed", "Love it"],
+            "review_text": [
+                "Fits true to size with soft fabric.",
+                "Tight in the shoulders, had to return.",
+                "Comfortable everyday top.",
+                "Material feels thin and cheap.",
+                "Gorgeous drape and color.",
+            ],
+            "rating": [5, 2, 4, 1, 5],
+            "positive_feedback_count": [4, 1, None, 0, 7],
+            "department_name": ["Dresses", "Tops", "Bottoms", "Jackets", "Dresses"],
+        }
+    )
+    return sample.to_csv(index=False).encode("utf-8")
+
+
+pipe, loaded_model_str = load_inference_pipeline()
+if loaded_model_str:
+    st.success(f"Connected to saved pipeline: `{loaded_model_str}`")
+else:
+    st.info("Using built-in probability fallback (save `models/best_recommended_rf_pipeline.joblib` for model inference).")
+
+# --- Step 1: CSV Upload & Template Download ---
+up_col, tpl_col = st.columns([2.4, 0.9])
+with up_col:
+    uploaded_csv = st.file_uploader(
+        "Upload a CSV file for batch recommendation prediction",
+        type=["csv"],
+        help="Expected columns: age, rating, positive_feedback_count, department_name (optional: review_text, title, clothing_id).",
+    )
+with tpl_col:
+    st.write("")
+    st.download_button(
+        label="Download Sample CSV Template",
+        data=generate_sample_template(),
+        file_name="sample_batch_reviews.csv",
+        mime="text/csv",
+        width="stretch",
+    )
+
+if uploaded_csv is None:
+    st.info("Upload a `.csv` file above—or download and re-upload the sample CSV template—to validate data, inspect charts, and generate predictions.")
+    st.stop()
+
+raw_df, parse_error = read_uploaded_csv(uploaded_csv.getvalue())
+if parse_error is not None or raw_df is None:
+    st.error(f"File Validation Failed: {parse_error}")
+    st.stop()
+
+with st.container(border=True):
+    st.subheader("1. Data Validation & Cleaning Options")
+    opt1, opt2, opt3 = st.columns([1.2, 1.0, 1.0])
+    with opt1:
+        impute_mode = st.selectbox(
+            "Missing / Invalid Value Strategy",
+            options=[
+                "Median imputation",
+                "Mean imputation",
+                "Domain defaults (age=35, rating=4, fb=0)",
+                "Drop rows with missing values",
+            ],
+        )
+    with opt2:
+        clamp_flag = st.checkbox("Clamp out-of-range values (e.g., rating 1–5, age 18–100)", value=True)
+    with opt3:
+        decision_thresh = st.slider("Prediction Threshold", min_value=0.10, max_value=0.90, value=0.50, step=0.05)
+
+cleaned_df, audit_df, val_errors, val_warnings = validate_and_clean_batch(raw_df, impute_mode, clamp_flag)
+
+for err in val_errors:
+    st.error(err)
+if val_errors:
+    st.stop()
+
+for warn in val_warnings:
+    st.warning(warn)
+
+k1, k2, k3, k4 = st.columns(4)
+k1.metric("Uploaded Rows", f"{len(raw_df):,}")
+k2.metric("Valid Rows Ready", f"{len(cleaned_df):,}")
+k3.metric("Total Repaired Cells", f"{int(audit_df[['Original Nulls', 'Invalid Non-Numeric', 'Out-of-Range Clamped']].to_numpy().sum()):,}")
+k4.metric("Features Engineered", f"{len(ENGINEERED_COLS)}")
+
+with st.expander("Validation Audit & Cleaned Data Preview", expanded=False):
+    st.dataframe(audit_df, width="stretch", hide_index=True)
+    st.dataframe(cleaned_df.head(10), width="stretch", hide_index=True)
+
+st.subheader("2. Pre-Prediction Summary Statistics & Visuals")
+
+stat_col, viz1_col, viz2_col = st.columns([1.15, 1.0, 1.0], gap="medium")
+
+with stat_col:
     with st.container(border=True):
-        st.subheader("Customer & Review Attributes")
-        age = st.slider("Customer Age", min_value=18, max_value=85, value=38)
-        rating = st.select_slider("Star Rating", options=[1, 2, 3, 4, 5], value=5)
-        pos_feedback = st.number_input("Positive Feedback Count", min_value=0, max_value=300, value=3)
-        dept = st.selectbox(
-            "Department",
-            options=["Dresses", "Bottoms", "Tops", "Intimate", "Jackets", "Trend"],
-        )
-        review_note = st.text_area(
-            "Customer Review Text (Context Note)",
-            value="Fits true to size with soft fabric and great stretch.",
-            height=85,
-        )
+        st.markdown("**Descriptive Statistics (Cleaned Inputs)**")
+        desc_df = cleaned_df[["age", "rating", "positive_feedback_count", "high_rating"]].describe().round(2)
+        st.dataframe(desc_df, width="stretch")
 
-row_features = make_features(age, rating, pos_feedback, dept)
-probs_both = pipe.predict_proba(row_features)[0]
-prob_not_rec = float(probs_both[0])
-prob_rec = float(probs_both[1])
-pred_class = int(prob_rec >= threshold)
-confidence_score = float(np.clip(abs(prob_rec - threshold) / max(threshold, 1.0 - threshold), 0.0, 1.0))
-
-with right_col:
+with viz1_col:
     with st.container(border=True):
-        st.subheader("Prediction & Confidence Scores")
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Predicted Class", "Recommended (1)" if pred_class == 1 else "Not Rec. (0)")
-        m2.metric("P(Recommended = 1)", f"{prob_rec:.1%}")
-        m3.metric("Confidence Score", f"{confidence_score:.1%}")
-
-        st.progress(min(max(prob_rec, 0.0), 1.0))
-        st.caption(
-            f"Class Breakdown — Recommended (1): **{prob_rec:.2%}** | "
-            f"Not Recommended (0): **{prob_not_rec:.2%}** (Threshold: `{threshold:.2f}`)"
+        rating_dist = cleaned_df["rating"].value_counts().sort_index().reset_index()
+        rating_dist.columns = ["rating", "count"]
+        fig_r = px.bar(
+            rating_dist,
+            x="rating",
+            y="count",
+            title="Uploaded Rating Distribution",
+            template="plotly_white",
+            color_discrete_sequence=["#1D3557"],
         )
+        fig_r.update_layout(margin=dict(l=10, r=10, t=40, b=10), height=300)
+        st.plotly_chart(fig_r, width="stretch")
 
-        st.subheader("Visual Explanation (SHAP / Local Attribution)")
-        att_df, exp_method = compute_local_attribution(pipe, row_features, X_ref, chosen_model)
-        st.caption(f"Method: **{exp_method}**")
+with viz2_col:
+    with st.container(border=True):
+        dept_dist = cleaned_df["department_name"].value_counts().reset_index()
+        dept_dist.columns = ["department_name", "count"]
+        fig_d = px.bar(
+            dept_dist,
+            x="department_name",
+            y="count",
+            title="Uploaded Department Breakdown",
+            template="plotly_white",
+            color_discrete_sequence=["#2A9D8F"],
+        )
+        fig_d.update_layout(margin=dict(l=10, r=10, t=40, b=10), height=300)
+        st.plotly_chart(fig_d, width="stretch")
 
-        plot_df = att_df.iloc[::-1]
-        fig, ax = plt.subplots(figsize=(6.8, 3.8))
-        bar_colors = ["#2A9D8F" if v >= 0 else "#E63946" for v in plot_df["attribution"]]
-        ax.barh(plot_df["feature"], plot_df["attribution"], color=bar_colors, alpha=0.9)
-        ax.axvline(0.0, color="#222222", linewidth=1.0)
-        ax.set_xlabel("Attribution Impact (+ toward Rec=1 / - toward Rec=0)")
-        ax.set_title(f"{chosen_model} — Local Feature Contributions")
-        ax.grid(axis="x", linestyle="--", alpha=0.3)
-        plt.tight_layout()
-        st.pyplot(fig, width="stretch")
+st.subheader("3. Generate Batch Predictions")
 
-        st.dataframe(att_df.reset_index(drop=True), width="stretch", hide_index=True)
+if st.button("Run Batch Predictions", type="primary"):
+    X_batch = cleaned_df[ENGINEERED_COLS]
+    if pipe is not None:
+        try:
+            probs = pipe.predict_proba(X_batch)[:, 1]
+        except Exception as exc:
+            st.warning(f"Pipeline feature mismatch ({exc}); using fallback scorer.")
+            probs = np.where(X_batch["rating"] >= 4, 0.92, np.where(X_batch["rating"] == 3, 0.22, 0.14))
+    else:
+        base_p = np.where(X_batch["rating"] >= 4, 0.92, np.where(X_batch["rating"] == 3, 0.22, 0.14))
+        probs = np.clip(base_p + np.clip(X_batch["log_feedback"] * 0.015, 0.0, 0.05), 0.01, 0.99)
+
+    preds = (probs >= decision_thresh).astype(int)
+    results_df = cleaned_df.copy()
+    results_df["predicted_recommended"] = preds
+    results_df["prob_recommended"] = np.round(probs, 4)
+    results_df["confidence_score"] = np.round(
+        np.clip(np.abs(probs - decision_thresh) / max(decision_thresh, 1.0 - decision_thresh), 0.0, 1.0), 4
+    )
+
+    p1, p2, p3 = st.columns(3)
+    p1.metric("Predicted Recommended (1)", f"{int((preds == 1).sum()):,} ({(preds == 1).mean():.1%})")
+    p2.metric("Predicted Not Rec. (0)", f"{int((preds == 0).sum()):,} ({(preds == 0).mean():.1%})")
+    p3.metric("Mean Confidence Score", f"{results_df['confidence_score'].mean():.1%}")
+
+    st.dataframe(results_df.head(50), width="stretch", height=360, hide_index=True)
+
+    st.download_button(
+        label="Download Predictions CSV",
+        data=results_df.to_csv(index=False).encode("utf-8"),
+        file_name=f"predicted_{uploaded_csv.name}",
+        mime="text/csv",
+    )

@@ -81,7 +81,6 @@ def interactive_filtered_charts(df_in: pd.DataFrame):
     with st.container(border=True):
         st.subheader("Multi-Select Dropdowns, Range Sliders & Search")
 
-        # Row 1: Multi-select dropdowns + Search input
         ms1, ms2, srch = st.columns([1.1, 1.1, 1.2])
         with ms1:
             dept_options = sorted(df_in["department_name"].dropna().unique().tolist())
@@ -106,7 +105,6 @@ def interactive_filtered_charts(df_in: pd.DataFrame):
                 key="frag_search",
             ).strip()
 
-        # Row 2: Range sliders
         sl1, sl2, sl3 = st.columns(3)
         age_min, age_max = int(df_in["age"].min()), int(df_in["age"].max())
         fb_min, fb_max = int(df_in["positive_feedback_count"].min()), int(df_in["positive_feedback_count"].max())
@@ -126,7 +124,6 @@ def interactive_filtered_charts(df_in: pd.DataFrame):
             else:
                 fb_range = (fb_min, fb_max)
 
-    # Apply filters
     mask = (
         df_in["department_name"].isin(selected_depts)
         & df_in["division_name"].isin(selected_divs)
